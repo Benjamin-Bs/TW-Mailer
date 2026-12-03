@@ -1,16 +1,19 @@
 CXX = g++
 CXXFLAGS = -std=c++17 -Wall -Wextra
+LDLIBS = -lldap -llber
 
-ALL_TARGETS = twmailer-server twmailer-client
+TARGETS = twmailer-server twmailer-client
 
-all: $(ALL_TARGETS)
+.PHONY: all clean
+
+all: $(TARGETS)
 
 twmailer-server: twmailer-server.cpp
-	$(CXX) $(CXXFLAGS) twmailer-server.cpp -o twmailer-server
+	$(CXX) $(CXXFLAGS) twmailer-server.cpp -o twmailer-server $(LDLIBS)
 
 twmailer-client: twmailer-client.cpp
 	$(CXX) $(CXXFLAGS) twmailer-client.cpp -o twmailer-client
 
 clean:
-	rm -f $(ALL_TARGETS) *.o
+	rm -f $(TARGETS) *.o
 	
