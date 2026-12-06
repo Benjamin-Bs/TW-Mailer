@@ -5,7 +5,9 @@
 #include <csignal>
 #include <cerrno>
 #include <cstdint>
+#include <cstdlib>
 #include <ctime>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -29,6 +31,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* LDAP_URI = "ldap://ldap.technikum-wien.at:389";
+constexpr const char* LDAP_BASE_DN = "dc=technikum-wien,dc=at";
 constexpr int MAX_LOGIN_FAILURES = 3;
 constexpr std::time_t BLACKLIST_SECONDS = 60;
 
@@ -65,6 +68,12 @@ private:
 struct AuthState {
     std::map<std::pair<std::string, std::string>, int> failures;
     std::map<std::string, std::time_t> blacklistedUntil;
+};
+
+enum class LdapAuthResult {
+    authenticated,
+    invalidCredentials,
+    unavailable
 };
 
 bool isValidUsername(const std::string& username) {
@@ -191,11 +200,22 @@ void saveAuthState(const fs::path& statePath, const AuthState& state) {
     fs::rename(temporaryPath, statePath);
 }
 
-// Authenticate directly with the login name; no anonymous directory search is needed.
-bool authenticateWithLdap(const std::string& username,
-                          const std::string& password) {
+// Search with a service bind, then verify the user's password with their DN.
+LdapAuthResult authenticateWithLdap(const std::string& username,
+                                    const std::string& password) {
     if (!isValidUsername(username)) {
-        return false;
+        return LdapAuthResult::invalidCredentials;
+    }
+
+    const char* serviceDn = std::getenv("TWMAILER_LDAP_SEARCH_DN");
+    const char* servicePassword =
+        std::getenv("TWMAILER_LDAP_SEARCH_PASSWORD");
+    if (serviceDn == nullptr || serviceDn[0] == '\0' ||
+        servicePassword == nullptr || servicePassword[0] == '\0') {
+        std::cerr << "LDAP service bind is not configured. Set "
+                     "TWMAILER_LDAP_SEARCH_DN and "
+                     "TWMAILER_LDAP_SEARCH_PASSWORD.\n";
+        return LdapAuthResult::unavailable;
     }
 
     LDAP* ldap = nullptr;
@@ -206,7 +226,7 @@ bool authenticateWithLdap(const std::string& username,
         if (ldap != nullptr) {
             ldap_unbind_ext_s(ldap, nullptr, nullptr);
         }
-        return false;
+        return LdapAuthResult::unavailable;
     }
 
     int version = LDAP_VERSION3;
@@ -224,22 +244,81 @@ bool authenticateWithLdap(const std::string& username,
         std::cerr << "LDAP option setup failed: "
                   << ldap_err2string(optionResult) << '\n';
         ldap_unbind_ext_s(ldap, nullptr, nullptr);
-        return false;
+        return LdapAuthResult::unavailable;
+    }
+
+    berval serviceCredentials{};
+    serviceCredentials.bv_val = const_cast<char*>(servicePassword);
+    serviceCredentials.bv_len = std::strlen(servicePassword);
+    int bindResult = ldap_sasl_bind_s(
+        ldap, serviceDn, LDAP_SASL_SIMPLE, &serviceCredentials, nullptr, nullptr,
+        nullptr);
+    if (bindResult != LDAP_SUCCESS) {
+        std::cerr << "LDAP service bind failed: "
+                  << ldap_err2string(bindResult) << '\n';
+        ldap_unbind_ext_s(ldap, nullptr, nullptr);
+        return LdapAuthResult::unavailable;
+    }
+
+    const std::string filter = "(uid=" + username + ")";
+    char* attributes[] = {const_cast<char*>("uid"), nullptr};
+    LDAPMessage* results = nullptr;
+    const int searchResult = ldap_search_ext_s(
+        ldap, LDAP_BASE_DN, LDAP_SCOPE_SUBTREE, filter.c_str(), attributes, 0,
+        nullptr, nullptr, &timeout, 2, &results);
+    if (searchResult != LDAP_SUCCESS) {
+        std::cerr << "LDAP user search failed: "
+                  << ldap_err2string(searchResult) << '\n';
+        if (results != nullptr) {
+            ldap_msgfree(results);
+        }
+        ldap_unbind_ext_s(ldap, nullptr, nullptr);
+        return LdapAuthResult::unavailable;
+    }
+
+    const int entryCount = ldap_count_entries(ldap, results);
+    if (entryCount != 1) {
+        if (results != nullptr) {
+            ldap_msgfree(results);
+        }
+        ldap_unbind_ext_s(ldap, nullptr, nullptr);
+        if (entryCount == 0) {
+            return LdapAuthResult::invalidCredentials;
+        }
+        std::cerr << "LDAP user search returned multiple matching entries.\n";
+        return LdapAuthResult::unavailable;
+    }
+
+    LDAPMessage* entry = ldap_first_entry(ldap, results);
+    char* userDn = entry == nullptr ? nullptr : ldap_get_dn(ldap, entry);
+    if (userDn == nullptr) {
+        std::cerr << "LDAP user search returned an entry without a DN.\n";
+        ldap_msgfree(results);
+        ldap_unbind_ext_s(ldap, nullptr, nullptr);
+        return LdapAuthResult::unavailable;
     }
 
     berval credentials{};
     credentials.bv_val = const_cast<char*>(password.c_str());
     credentials.bv_len = password.length();
-    const int bindResult = ldap_sasl_bind_s(
-        ldap, username.c_str(), LDAP_SASL_SIMPLE, &credentials, nullptr, nullptr,
-        nullptr);
-    const bool authenticated = bindResult == LDAP_SUCCESS;
-    if (!authenticated && bindResult != LDAP_INVALID_CREDENTIALS &&
+    bindResult = ldap_sasl_bind_s(ldap, userDn, LDAP_SASL_SIMPLE, &credentials,
+                                  nullptr, nullptr, nullptr);
+    ldap_memfree(userDn);
+    ldap_msgfree(results);
+    ldap_unbind_ext_s(ldap, nullptr, nullptr);
+
+    if (bindResult == LDAP_SUCCESS) {
+        return LdapAuthResult::authenticated;
+    }
+    if (bindResult != LDAP_INVALID_CREDENTIALS &&
         bindResult != LDAP_NO_SUCH_OBJECT) {
         std::cerr << "LDAP bind failed: " << ldap_err2string(bindResult) << '\n';
     }
-    ldap_unbind_ext_s(ldap, nullptr, nullptr);
-    return authenticated;
+    if (bindResult == LDAP_INVALID_CREDENTIALS ||
+        bindResult == LDAP_NO_SUCH_OBJECT) {
+        return LdapAuthResult::invalidCredentials;
+    }
+    return LdapAuthResult::unavailable;
 }
 
 bool handleLogin(int clientSocket, const std::string& username,
@@ -277,11 +356,11 @@ bool handleLogin(int clientSocket, const std::string& username,
         return sendAll(clientSocket, "ERR\n");
     }
 
-    const bool authenticated = authenticateWithLdap(username, password);
-    loginAccepted = authenticated;
-    if (authenticated) {
+    const LdapAuthResult authResult = authenticateWithLdap(username, password);
+    loginAccepted = authResult == LdapAuthResult::authenticated;
+    if (authResult == LdapAuthResult::authenticated) {
         state.failures.erase(key);
-    } else {
+    } else if (authResult == LdapAuthResult::invalidCredentials) {
         int& failures = state.failures[key];
         ++failures;
         if (failures >= MAX_LOGIN_FAILURES) {
@@ -289,7 +368,19 @@ bool handleLogin(int clientSocket, const std::string& username,
         }
     }
     saveAuthState(statePath, state);
-    return sendAll(clientSocket, authenticated ? "OK\n" : "ERR\n");
+    return sendAll(clientSocket, loginAccepted ? "OK\n" : "ERR\n");
+}
+
+bool handleLocalTestLogin(int clientSocket, const std::string& username,
+                          const std::string& ip, bool enabled,
+                          bool& loginAccepted) {
+    loginAccepted = false;
+    if (!enabled || ip != "127.0.0.1" || !isValidUsername(username)) {
+        return sendAll(clientSocket, "ERR\n");
+    }
+
+    loginAccepted = true;
+    return sendAll(clientSocket, "OK\n");
 }
 
 int countMessages(const fs::path& userDir) {
@@ -447,7 +538,7 @@ bool handleDelete(int clientSocket, const std::string& username,
 }
 
 void handleClient(int clientSocket, const std::string& ip,
-                  const std::string& spoolDir) {
+                  const std::string& spoolDir, bool allowLocalTestLogin) {
     // Authentication and username are connection-local session state.
     bool authenticated = false;
     std::string username;
@@ -455,6 +546,22 @@ void handleClient(int clientSocket, const std::string& ip,
     while (readLine(clientSocket, command)) {
         if (command == "QUIT") {
             return;
+        }
+        if (command == "LOGIN_TEST" && !authenticated) {
+            std::string loginName;
+            if (!readLine(clientSocket, loginName)) {
+                return;
+            }
+            bool loginAccepted = false;
+            if (!handleLocalTestLogin(clientSocket, loginName, ip,
+                                      allowLocalTestLogin, loginAccepted)) {
+                return;
+            }
+            if (loginAccepted) {
+                username = loginName;
+                authenticated = true;
+            }
+            continue;
         }
         if (command == "LOGIN" && !authenticated) {
             std::string loginName;
@@ -528,10 +635,20 @@ void handleSignal(int) {
 } // namespace
 
 int main(int argc, char* argv[]) {
-    if (argc != 3) {
+    if (argc != 3 && argc != 4) {
         std::cerr << "Usage: " << argv[0]
-                  << " <port> <mail-spool-directory>\n";
+                  << " <port> <mail-spool-directory> "
+                     "[--allow-local-test-login]\n";
         return 1;
+    }
+
+    bool allowLocalTestLogin = false;
+    if (argc == 4) {
+        if (std::string(argv[3]) != "--allow-local-test-login") {
+            std::cerr << "Error: unknown server option.\n";
+            return 1;
+        }
+        allowLocalTestLogin = true;
     }
 
     int port = 0;
@@ -588,6 +705,9 @@ int main(int argc, char* argv[]) {
     }
 
     std::cout << "TW-Mailer server listening on port " << port << "...\n";
+    if (allowLocalTestLogin) {
+        std::cout << "Local no-LDAP test login enabled for loopback clients only.\n";
+    }
     while (true) {
         sockaddr_in clientAddress{};
         socklen_t addressLength = sizeof(clientAddress);
@@ -612,7 +732,7 @@ int main(int argc, char* argv[]) {
         const pid_t child = fork();
         if (child == 0) {
             close(serverSocket);
-            handleClient(clientSocket, clientIp, spoolDir);
+            handleClient(clientSocket, clientIp, spoolDir, allowLocalTestLogin);
             close(clientSocket);
             _exit(0);
         }

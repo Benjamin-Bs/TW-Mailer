@@ -61,12 +61,29 @@ bool sendAll(int socket, const std::string& message) {
 
 std::string loginUser(int socket) {
     std::string username;
+    std::string loginMode;
     std::cout << "========================================\n";
-    std::cout << " TW-Mailer LDAP-Login\n";
+    std::cout << " TW-Mailer Anmeldung\n";
     std::cout << "========================================\n";
 
     while (true) {
-        std::cout << "LDAP-Benutzername (QUIT zum Beenden): ";
+        std::cout << "Anmeldung waehlen: [1] LDAP, "
+                     "[2] lokaler Test ohne LDAP, [QUIT] Beenden: ";
+        if (!std::getline(std::cin, loginMode)) {
+            return "";
+        }
+        if (loginMode == "1" || loginMode == "2") {
+            break;
+        }
+        if (loginMode == "QUIT") {
+            sendAll(socket, "QUIT\n");
+            return "";
+        }
+        std::cout << "Ungueltige Auswahl.\n";
+    }
+
+    while (true) {
+        std::cout << "Benutzername (QUIT zum Beenden): ";
         if (!std::getline(std::cin, username)) {
             return "";
         }
@@ -75,16 +92,20 @@ std::string loginUser(int socket) {
             return "";
         }
 
-        char* passwordInput = getpass("LDAP-Passwort: ");
-        if (passwordInput == nullptr) {
-            return "";
+        std::string request;
+        if (loginMode == "2") {
+            request = "LOGIN_TEST\n" + username + "\n";
+        } else {
+            char* passwordInput = getpass("LDAP-Passwort: ");
+            if (passwordInput == nullptr) {
+                return "";
+            }
+            std::string password(passwordInput);
+            std::memset(passwordInput, 0, std::strlen(passwordInput));
+            request = "LOGIN\n" + username + "\n" + password + "\n";
+            std::fill(password.begin(), password.end(), '\0');
         }
-        std::string password(passwordInput);
-        std::memset(passwordInput, 0, std::strlen(passwordInput));
 
-        std::string request =
-            "LOGIN\n" + username + "\n" + password + "\n";
-        std::fill(password.begin(), password.end(), '\0');
         const bool sent = sendAll(socket, request);
         std::fill(request.begin(), request.end(), '\0');
         if (!sent) {
@@ -98,10 +119,20 @@ std::string loginUser(int socket) {
             return "";
         }
         if (response == "OK") {
-            std::cout << "Erfolgreich eingeloggt.\n";
+            if (loginMode == "2") {
+                std::cout << "Lokaler Testmodus aktiv (nicht per LDAP authentifiziert).\n";
+            } else {
+                std::cout << "Erfolgreich per LDAP eingeloggt.\n";
+            }
             return username;
         }
-        std::cout << "Login fehlgeschlagen. Bitte erneut versuchen.\n";
+        if (loginMode == "2") {
+            std::cout << "Test-Login abgelehnt. Starte den Server lokal mit "
+                         "--allow-local-test-login und verwende einen gueltigen "
+                         "Benutzernamen.\n";
+        } else {
+            std::cout << "Login fehlgeschlagen: Zugangsdaten ungueltig oder LDAP nicht erreichbar.\n";
+        }
     }
 }
 

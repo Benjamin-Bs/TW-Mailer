@@ -70,7 +70,7 @@ Die C++-Flags `-std=c++17 -Wall -Wextra` sind bereits im Makefile gesetzt.
 Syntax:
 
 ```bash
-./twmailer-server <port> <mail-spool-verzeichnis>
+./twmailer-server <port> <mail-spool-verzeichnis> [--allow-local-test-login]
 ```
 
 Beispiel:
@@ -82,6 +82,14 @@ Beispiel:
 Der Server läuft danach auf Port `5000`. Das Terminal muss geöffnet bleiben. Mit `Strg+C` wird der Server beendet.
 
 Der Port darf nicht bereits von einem anderen Programm verwendet werden. Für lokale Tests kann jeder freie Port ab `1024` verwendet werden.
+
+Für LDAP-Anmeldungen muessen im selben Terminal `TWMAILER_LDAP_SEARCH_DN` und `TWMAILER_LDAP_SEARCH_PASSWORD` gesetzt sein. Ohne diese Angaben kannst du die Mail-Funktionen im lokalen Testmodus ausprobieren:
+
+```bash
+./twmailer-server 5000 mail-spool --allow-local-test-login
+```
+
+Diese Option erlaubt passwortlose Testanmeldungen ausschließlich von `127.0.0.1`. Ohne die Option bleibt die Anmeldung LDAP-pflichtig.
 
 ## Client starten
 
@@ -98,7 +106,21 @@ Für eine Verbindung zu einer anderen Maschine ersetze `127.0.0.1` durch deren I
 
 ## Programm verwenden
 
-Beim Start meldest du dich mit deinem LDAP-Benutzernamen und Passwort an. Der Server bindet sich direkt mit dem Login-Namen und Passwort an `ldap.technikum-wien.at:389`; er führt keine anonyme LDAP-Suche aus. Nach drei fehlgeschlagenen Anmeldungen wird die IP-Adresse fuer 60 Sekunden gesperrt; Sperren und Fehlversuche werden im Mail-Spool gespeichert.
+Beim Start kannst du zwischen LDAP-Anmeldung und lokalem Testmodus ohne LDAP wählen. Im Testmodus gibst du einen Benutzernamen ein; dieser wird nur als lokale TW-Mailer-Testidentität verwendet und nicht im LDAP geprüft. Der Server muss dafür mit `--allow-local-test-login` gestartet worden sein. Der Testmodus ist auf Verbindungen von `127.0.0.1` beschränkt.
+
+Bei LDAP-Anmeldung verbindet sich der Server mit `ldap.technikum-wien.at:389`, bindet zuerst mit einem technischen LDAP-Konto und sucht damit den Benutzer als `uid` unter `dc=technikum-wien,dc=at`. Danach prueft er das Benutzerpasswort durch einen Bind mit dem gefundenen Benutzer-DN. Es wird keine anonyme Suche ausgefuehrt.
+
+Vor dem Serverstart muessen die Zugangsdaten des technischen Suchkontos gesetzt sein. Den DN und das Passwort erhaeltst du von der LDAP-Administration; das Passwort gehoert nicht ins Repository:
+
+```bash
+export TWMAILER_LDAP_SEARCH_DN='vollstaendiger-Service-Bind-DN'
+read -rsp 'LDAP search account password: ' TWMAILER_LDAP_SEARCH_PASSWORD
+echo
+export TWMAILER_LDAP_SEARCH_PASSWORD
+./twmailer-server 5000 mail-spool
+```
+
+Nach drei fehlgeschlagenen Benutzeranmeldungen wird die IP-Adresse fuer 60 Sekunden gesperrt. Verbindungs-, Such- und Konfigurationsfehler des LDAP-Servers werden protokolliert, aber nicht als falsche Benutzerpasswoerter gezaehlt. Sperren und Fehlversuche werden im Mail-Spool gespeichert.
 
 Nach erfolgreichem Login verwendet der Server den angemeldeten Benutzernamen fuer alle Befehle. Benutzername und Nachrichtensender werden daher nicht mehr in `LIST`, `READ`, `DEL` oder `SEND` vom Client uebertragen.
 
@@ -212,6 +234,13 @@ Prüfen:
 - Läuft der Server noch?
 - Verwenden Client und Server denselben Port?
 - Wird `127.0.0.1` verwendet, wenn beide Programme in derselben WSL-Umgebung laufen?
+
+### LDAP-Login schlägt fehl
+
+- `Can't contact LDAP server`: WSL muss `ldap.technikum-wien.at` auflösen und den LDAP-Port `389` erreichen können.
+- `Invalid DN syntax` beim Service-Bind: `TWMAILER_LDAP_SEARCH_DN` muss der vollständige DN des technischen Kontos sein, kein kurzer Loginname.
+- Verzeichnis-Suche verweigert: Das technische Konto benötigt Leserechte für `uid` und den zurückgegebenen Benutzer-DN unter der konfigurierten Search Base.
+- LDAP-Verbindungs- und Konfigurationsfehler werden nicht als Passwort-Fehlversuche gezählt.
 
 ### WSL- oder Linux-Befehle funktionieren in PowerShell nicht
 
