@@ -29,7 +29,6 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* LDAP_URI = "ldap://ldap.technikum-wien.at:389";
-constexpr const char* LDAP_BASE_DN = "dc=technikum-wien,dc=at";
 constexpr int MAX_LOGIN_FAILURES = 3;
 constexpr std::time_t BLACKLIST_SECONDS = 60;
 
@@ -192,7 +191,7 @@ void saveAuthState(const fs::path& statePath, const AuthState& state) {
     fs::rename(temporaryPath, statePath);
 }
 
-// Resolve the uid to a DN, then verify the supplied password with an LDAP bind.
+// Authenticate directly with the login name; no anonymous directory search is needed.
 bool authenticateWithLdap(const std::string& username,
                           const std::string& password) {
     if (!isValidUsername(username)) {
@@ -228,40 +227,16 @@ bool authenticateWithLdap(const std::string& username,
         return false;
     }
 
-    const std::string filter = "(uid=" + username + ")";
-    char* attributes[] = {const_cast<char*>("uid"), nullptr};
-    LDAPMessage* results = nullptr;
-    const int searchResult = ldap_search_ext_s(
-        ldap, LDAP_BASE_DN, LDAP_SCOPE_SUBTREE, filter.c_str(), attributes, 0,
-        nullptr, nullptr, &timeout, 2, &results);
-    if (searchResult != LDAP_SUCCESS) {
-        std::cerr << "LDAP search failed: " << ldap_err2string(searchResult)
-                  << '\n';
-    }
-
-    bool authenticated = false;
-    if (searchResult == LDAP_SUCCESS && ldap_count_entries(ldap, results) == 1) {
-        LDAPMessage* entry = ldap_first_entry(ldap, results);
-        char* distinguishedName = entry == nullptr ? nullptr : ldap_get_dn(ldap, entry);
-        if (distinguishedName != nullptr) {
-            berval credentials{};
-            credentials.bv_val = const_cast<char*>(password.c_str());
-            credentials.bv_len = password.length();
-            const int bindResult = ldap_sasl_bind_s(
-                ldap, distinguishedName, LDAP_SASL_SIMPLE, &credentials, nullptr,
-                nullptr, nullptr);
-            authenticated = bindResult == LDAP_SUCCESS;
-            if (!authenticated && bindResult != LDAP_INVALID_CREDENTIALS &&
-                bindResult != LDAP_NO_SUCH_OBJECT) {
-                std::cerr << "LDAP bind failed: " << ldap_err2string(bindResult)
-                          << '\n';
-            }
-            ldap_memfree(distinguishedName);
-        }
-    }
-
-    if (results != nullptr) {
-        ldap_msgfree(results);
+    berval credentials{};
+    credentials.bv_val = const_cast<char*>(password.c_str());
+    credentials.bv_len = password.length();
+    const int bindResult = ldap_sasl_bind_s(
+        ldap, username.c_str(), LDAP_SASL_SIMPLE, &credentials, nullptr, nullptr,
+        nullptr);
+    const bool authenticated = bindResult == LDAP_SUCCESS;
+    if (!authenticated && bindResult != LDAP_INVALID_CREDENTIALS &&
+        bindResult != LDAP_NO_SUCH_OBJECT) {
+        std::cerr << "LDAP bind failed: " << ldap_err2string(bindResult) << '\n';
     }
     ldap_unbind_ext_s(ldap, nullptr, nullptr);
     return authenticated;

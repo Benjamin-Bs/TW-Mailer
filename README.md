@@ -98,7 +98,7 @@ Für eine Verbindung zu einer anderen Maschine ersetze `127.0.0.1` durch deren I
 
 ## Programm verwenden
 
-Beim Start meldest du dich mit deinem LDAP-Benutzernamen und Passwort an. Der Server sucht den Benutzer als `uid` im LDAP-Verzeichnis der FH Technikum Wien. Nach drei fehlgeschlagenen Anmeldungen wird die IP-Adresse fuer 60 Sekunden gesperrt; Sperren und Fehlversuche werden im Mail-Spool gespeichert.
+Beim Start meldest du dich mit deinem LDAP-Benutzernamen und Passwort an. Der Server bindet sich direkt mit dem Login-Namen und Passwort an `ldap.technikum-wien.at:389`; er führt keine anonyme LDAP-Suche aus. Nach drei fehlgeschlagenen Anmeldungen wird die IP-Adresse fuer 60 Sekunden gesperrt; Sperren und Fehlversuche werden im Mail-Spool gespeichert.
 
 Nach erfolgreichem Login verwendet der Server den angemeldeten Benutzernamen fuer alle Befehle. Benutzername und Nachrichtensender werden daher nicht mehr in `LIST`, `READ`, `DEL` oder `SEND` vom Client uebertragen.
 
