@@ -1,4 +1,4 @@
-# TW-Mailer
+# TW-Mailer Pro
 
 Ein einfacher C++-Mail-Client und -Server mit TCP-Sockets und einem dateibasierten Mail-Spool.
 
@@ -104,6 +104,19 @@ Nach erfolgreichem Login verwendet der Server den angemeldeten Benutzernamen fue
 
 Die Anmeldung verwendet gemaess Aufgabenprotokoll Klartext-Passwoerter ueber TCP. Verwende den Client deshalb nur in einem vertrauenswuerdigen Netzwerk.
 
+Die Befehle und ihre Nutzdaten werden zeilenweise uebertragen:
+
+```text
+LOGIN\n<LDAP username>\n<password>\n
+SEND\n<receiver>\n<subject>\n<body lines>\n.\n
+LIST\n
+READ\n<message number>\n
+DEL\n<message number>\n
+QUIT\n
+```
+
+`LOGIN` antwortet mit `OK\n` oder `ERR\n`. `SEND`, `READ` und `DEL` antworten ebenfalls mit `OK\n` oder `ERR\n`; `LIST` liefert zuerst die Anzahl der Nachrichten und danach je eine Betreffzeile. `READ` liefert nach `OK\n` den gespeicherten Absender, Betreff und Nachrichtentext und beendet die Antwort mit einer eigenen Punktzeile. `QUIT` ist auch ohne Anmeldung erlaubt.
+
 Verfügbare Befehle:
 
 - `SEND` - neue Nachricht an einen gültigen Empfänger senden
@@ -162,7 +175,11 @@ nachrichtentext
 
 Beim Löschen werden nachfolgende Dateien umbenannt, damit die Nummerierung keine Lücken enthält.
 
-Der Server startet fuer jede Verbindung einen eigenen Prozess. Eine gemeinsame Dateisperre schuetzt gleichzeitige Aenderungen am Mail-Spool; Anmeldeversuche und IP-Sperren werden separat synchronisiert und in `.twmailer-auth-state` gespeichert.
+Der Server startet fuer jede Verbindung einen eigenen Prozess. `.twmailer-mail.lock` schuetzt die Zuweisung von Nachrichtennummern, das Lesen und die Umnummerierung beim Loeschen vor konkurrierenden Aenderungen. `.twmailer-auth.lock` schuetzt das gemeinsame Lesen und Schreiben der Anmeldeversuche und IP-Sperren in `.twmailer-auth-state`. Die Sperre wird mit `flock` pro kritischem Dateizugriff gesetzt.
+
+TCP ist ein Bytestrom und erhaelt keine Nachrichtengrenzen. Client und Server lesen deshalb zeilenweise bis `\n`; `sendAll` wiederholt Teil-Sendungen, bis die Antwort vollstaendig uebertragen wurde. Es gibt keine feste Groessenbegrenzung fuer den Nachrichtentext: Er wird dynamisch gepuffert und belegt waehrend SEND Speicher proportional zur Nachrichtengroesse.
+
+Die Pro-Implementierung verwendet C++17, POSIX-TCP-Sockets, `fork()`/`flock()`, `std::filesystem` und die OpenLDAP-C-API (`libldap`, `liblber`). Die benoetigten Protokollaenderungen sind: LOGIN vor allen anderen Befehlen, Benutzer und Absender aus der authentifizierten Sitzung, keine Username-Felder bei LIST/READ/DEL sowie nur der Empfaenger bei SEND.
 
 ## Häufige Probleme
 
@@ -171,7 +188,7 @@ Der Server startet fuer jede Verbindung einen eigenen Prozess. Eine gemeinsame D
 In WSL zuerst die Build-Werkzeuge installieren:
 
 ```bash
-sudo apt install build-essential
+sudo apt install build-essential libldap2-dev
 ```
 
 ### `Bind auf Port ... fehlgeschlagen`

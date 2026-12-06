@@ -192,6 +192,7 @@ void saveAuthState(const fs::path& statePath, const AuthState& state) {
     fs::rename(temporaryPath, statePath);
 }
 
+// Resolve the uid to a DN, then verify the supplied password with an LDAP bind.
 bool authenticateWithLdap(const std::string& username,
                           const std::string& password) {
     if (!isValidUsername(username)) {
@@ -271,6 +272,7 @@ bool handleLogin(int clientSocket, const std::string& username,
                  const fs::path& spoolDir, bool& loginAccepted) {
     loginAccepted = false;
     const fs::path statePath = spoolDir / ".twmailer-auth-state";
+    // Keep the read-check-authenticate-update sequence atomic across processes.
     FileLock lock(spoolDir / ".twmailer-auth.lock");
     AuthState state = loadAuthState(statePath);
     const std::time_t now = std::time(nullptr);
@@ -331,6 +333,7 @@ bool handleSend(int clientSocket, const std::string& sender,
         return false;
     }
 
+    // Read dynamically sized lines; the protocol places no limit on body size.
     std::string body;
     std::string line;
     while (readLine(clientSocket, line)) {
@@ -348,6 +351,7 @@ bool handleSend(int clientSocket, const std::string& sender,
 
     try {
         const fs::path spoolPath(spoolDir);
+        // Protect numbering and file creation as one cross-process operation.
         FileLock lock(spoolPath / ".twmailer-mail.lock");
         const fs::path userDir = spoolPath / receiver;
         fs::create_directories(userDir);
@@ -374,6 +378,7 @@ bool handleList(int clientSocket, const std::string& username,
                 const std::string& spoolDir) {
     try {
         const fs::path spoolPath(spoolDir);
+        // Keep reads consistent with concurrent sends and deletes.
         FileLock lock(spoolPath / ".twmailer-mail.lock");
         const fs::path userDir = spoolPath / username;
         std::vector<std::string> subjects;
@@ -412,6 +417,7 @@ bool handleRead(int clientSocket, const std::string& username,
     std::string content;
     try {
         const fs::path spoolPath(spoolDir);
+        // Keep the selected message stable until its complete contents are read.
         FileLock lock(spoolPath / ".twmailer-mail.lock");
         const fs::path messagePath =
             spoolPath / username / (messageNumber + ".txt");
@@ -442,6 +448,7 @@ bool handleDelete(int clientSocket, const std::string& username,
 
     try {
         const fs::path spoolPath(spoolDir);
+        // Deletion and subsequent renumbering must not interleave with other mail operations.
         FileLock lock(spoolPath / ".twmailer-mail.lock");
         const fs::path userDir = spoolPath / username;
         const int messageToDelete = std::stoi(messageNumber);
@@ -466,6 +473,7 @@ bool handleDelete(int clientSocket, const std::string& username,
 
 void handleClient(int clientSocket, const std::string& ip,
                   const std::string& spoolDir) {
+    // Authentication and username are connection-local session state.
     bool authenticated = false;
     std::string username;
     std::string command;
@@ -633,6 +641,7 @@ int main(int argc, char* argv[]) {
             close(clientSocket);
             _exit(0);
         }
+        // The parent only accepts connections; the child owns the client socket.
         close(clientSocket);
         if (child < 0) {
             std::cerr << "Error: could not fork client process.\n";
