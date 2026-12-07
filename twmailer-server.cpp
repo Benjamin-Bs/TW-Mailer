@@ -200,22 +200,11 @@ void saveAuthState(const fs::path& statePath, const AuthState& state) {
     fs::rename(temporaryPath, statePath);
 }
 
-// Search with a service bind, then verify the user's password with their DN.
+// Verify the user's password with the directory's known uid-based DN.
 LdapAuthResult authenticateWithLdap(const std::string& username,
                                     const std::string& password) {
     if (!isValidUsername(username)) {
         return LdapAuthResult::invalidCredentials;
-    }
-
-    const char* serviceDn = std::getenv("TWMAILER_LDAP_SEARCH_DN");
-    const char* servicePassword =
-        std::getenv("TWMAILER_LDAP_SEARCH_PASSWORD");
-    if (serviceDn == nullptr || serviceDn[0] == '\0' ||
-        servicePassword == nullptr || servicePassword[0] == '\0') {
-        std::cerr << "LDAP service bind is not configured. Set "
-                     "TWMAILER_LDAP_SEARCH_DN and "
-                     "TWMAILER_LDAP_SEARCH_PASSWORD.\n";
-        return LdapAuthResult::unavailable;
     }
 
     LDAP* ldap = nullptr;
@@ -240,6 +229,9 @@ LdapAuthResult authenticateWithLdap(const std::string& username,
     if (optionResult == LDAP_SUCCESS) {
         optionResult = ldap_set_option(ldap, LDAP_OPT_NETWORK_TIMEOUT, &timeout);
     }
+    if (optionResult == LDAP_SUCCESS) {
+        optionResult = ldap_set_option(ldap, LDAP_OPT_TIMEOUT, &timeout);
+    }
     if (optionResult != LDAP_SUCCESS) {
         std::cerr << "LDAP option setup failed: "
                   << ldap_err2string(optionResult) << '\n';
@@ -247,64 +239,22 @@ LdapAuthResult authenticateWithLdap(const std::string& username,
         return LdapAuthResult::unavailable;
     }
 
-    berval serviceCredentials{};
-    serviceCredentials.bv_val = const_cast<char*>(servicePassword);
-    serviceCredentials.bv_len = std::strlen(servicePassword);
-    int bindResult = ldap_sasl_bind_s(
-        ldap, serviceDn, LDAP_SASL_SIMPLE, &serviceCredentials, nullptr, nullptr,
-        nullptr);
-    if (bindResult != LDAP_SUCCESS) {
-        std::cerr << "LDAP service bind failed: "
-                  << ldap_err2string(bindResult) << '\n';
+    const int tlsResult = ldap_start_tls_s(ldap, nullptr, nullptr);
+    if (tlsResult != LDAP_SUCCESS) {
+        std::cerr << "LDAP StartTLS failed: " << ldap_err2string(tlsResult)
+                  << '\n';
         ldap_unbind_ext_s(ldap, nullptr, nullptr);
         return LdapAuthResult::unavailable;
     }
 
-    const std::string filter = "(uid=" + username + ")";
-    char* attributes[] = {const_cast<char*>("uid"), nullptr};
-    LDAPMessage* results = nullptr;
-    const int searchResult = ldap_search_ext_s(
-        ldap, LDAP_BASE_DN, LDAP_SCOPE_SUBTREE, filter.c_str(), attributes, 0,
-        nullptr, nullptr, &timeout, 2, &results);
-    if (searchResult != LDAP_SUCCESS) {
-        std::cerr << "LDAP user search failed: "
-                  << ldap_err2string(searchResult) << '\n';
-        if (results != nullptr) {
-            ldap_msgfree(results);
-        }
-        ldap_unbind_ext_s(ldap, nullptr, nullptr);
-        return LdapAuthResult::unavailable;
-    }
-
-    const int entryCount = ldap_count_entries(ldap, results);
-    if (entryCount != 1) {
-        if (results != nullptr) {
-            ldap_msgfree(results);
-        }
-        ldap_unbind_ext_s(ldap, nullptr, nullptr);
-        if (entryCount == 0) {
-            return LdapAuthResult::invalidCredentials;
-        }
-        std::cerr << "LDAP user search returned multiple matching entries.\n";
-        return LdapAuthResult::unavailable;
-    }
-
-    LDAPMessage* entry = ldap_first_entry(ldap, results);
-    char* userDn = entry == nullptr ? nullptr : ldap_get_dn(ldap, entry);
-    if (userDn == nullptr) {
-        std::cerr << "LDAP user search returned an entry without a DN.\n";
-        ldap_msgfree(results);
-        ldap_unbind_ext_s(ldap, nullptr, nullptr);
-        return LdapAuthResult::unavailable;
-    }
-
+    const std::string userDn =
+        "uid=" + username + ",ou=people,dc=technikum-wien,dc=at";
     berval credentials{};
     credentials.bv_val = const_cast<char*>(password.c_str());
     credentials.bv_len = password.length();
-    bindResult = ldap_sasl_bind_s(ldap, userDn, LDAP_SASL_SIMPLE, &credentials,
-                                  nullptr, nullptr, nullptr);
-    ldap_memfree(userDn);
-    ldap_msgfree(results);
+    const int bindResult =
+        ldap_sasl_bind_s(ldap, userDn.c_str(), LDAP_SASL_SIMPLE, &credentials,
+                         nullptr, nullptr, nullptr);
     ldap_unbind_ext_s(ldap, nullptr, nullptr);
 
     if (bindResult == LDAP_SUCCESS) {
